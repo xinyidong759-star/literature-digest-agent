@@ -615,12 +615,43 @@ def generate_llm_review(paper, config):
     content = message.get("content")
     if message.get("refusal") or not isinstance(content, str) or not content.strip():
         raise RuntimeError("LLM returned an empty or refused review.")
+    return normalize_llm_review(content)
+
+
+class ReviewFormatError(RuntimeError):
+    """The response is complete but required Chinese sections are absent."""
+
+
+def normalize_llm_review(content):
     labels = ("中文题目", "中文摘要", "中文总结", "研究问题", "方法与数据", "主要发现", "评论与待核实问题", "证据范围")
+    # Parse section boundaries before checking Chinese content. A heading may
+    # have its body on subsequent lines, including numbered findings.
+    heading = re.compile(
+        r"^\s*(?:(?:[-*+•]|\d+[.)、]|#{1,6})\s*)?"
+        r"(?:\*\*|__)?(" + "|".join(map(re.escape, labels)) + r")"
+        r"(?:\*\*|__)?\s*(?:[：:]\s*(?:\*\*|__)?\s*(.*)|$)"
+    )
+    sections = {}
+    current = None
+    for line in content.splitlines():
+        if line.strip().startswith("```"):
+            continue
+        match = heading.match(line)
+        if match:
+            current = match.group(1)
+            if current in sections:
+                raise ReviewFormatError(f"LLM review repeats field: {current}")
+            sections[current] = [match.group(2) or ""]
+        elif current:
+            sections[current].append(line)
+    result = []
     for label in labels:
-        match = re.search(rf"^- {label}：(.+)$", content, re.MULTILINE)
-        if not match or not re.search(r"[\u4e00-\u9fff]", match.group(1)):
-            raise RuntimeError(f"LLM review lacks a Chinese field: {label}")
-    return re.sub(r"\n{3,}", "\n\n", content).strip()
+        body = "\n".join(sections.get(label, [])).strip()
+        if not re.search(r"[\u4e00-\u9fff]", body):
+            raise ReviewFormatError(f"LLM review lacks Chinese content in field: {label}")
+        result.append(f"- {label}：{body}")
+    return "\n".join(result)
+
 
 
 def report_module_papers(papers, name):
@@ -673,7 +704,16 @@ def add_llm_reviews(config, papers):
     for i, paper in enumerate(targets, 1):
         try:
             print(f"Generating LLM review {i}/{len(targets)}: {paper.get('title', '')[:80]}", file=sys.stderr)
-            paper["llm_review"] = generate_llm_review(paper, config)
+            for attempt in range(3):
+                try:
+                    paper["llm_review"] = generate_llm_review(paper, config)
+                    break
+                except ReviewFormatError as error:
+                    if attempt == 2:
+                        raise
+                    print(f"Retrying review after field validation failure ({attempt + 1}/2): {error}", file=sys.stderr)
+                    time.sleep(1 + attempt)
+
         except Exception as e:
             print(f"Warning: failed to generate LLM review for {paper.get('title')}: {e}", file=sys.stderr)
             paper["llm_review"] = ""

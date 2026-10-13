@@ -13,6 +13,18 @@ class ChineseReviewTests(unittest.TestCase):
                 agent.run({'llm': {'enabled': True, 'required': True}}, None)
             search.assert_not_called()
 
+    def test_disabled_llm_reports_config_error(self):
+        with patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'fake-test-key'}, clear=True), patch.object(agent, 'search_openalex') as search:
+            with self.assertRaisesRegex(RuntimeError, 'llm.enabled is disabled'):
+                agent.run({'llm': {'enabled': False, 'required': True}}, None)
+            search.assert_not_called()
+
+    def test_blank_key_reports_secret_setup(self):
+        with patch.dict(os.environ, {'DEEPSEEK_API_KEY': '   '}, clear=True), patch.object(agent, 'search_openalex') as search:
+            with self.assertRaisesRegex(RuntimeError, 'not Variables'):
+                agent.run({'llm': {'enabled': True, 'required': True}}, None)
+            search.assert_not_called()
+
     def test_all_report_papers_and_same_order(self):
         papers = [{'title': str(i), 'modules': ['a', 'b'], 'relevance_score': 1, 'source_quality_score': i} for i in range(24)]
         config = {'modules': [{'name': 'a', 'max_items': 18}, {'name': 'b', 'max_items': 24}], 'llm': {'enabled': True, 'required': True, 'max_reviews': 0}}
@@ -69,6 +81,36 @@ class ChineseReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'DEEPSEEK_API_KEY'):
                 agent.generate_llm_review({}, {})
             post.assert_not_called()
+
+    def test_review_markdown_variations(self):
+        for template in ('- **{label}**: 中文测试内容', '- **{label}：**\n中文测试内容', '### {label}\n中文测试内容', '1. {label}:\n中文测试内容'):
+            with self.subTest(template=template):
+                self.assertEqual(agent.normalize_llm_review('\n'.join(template.format(label=x) for x in LABELS)), CONTENT)
+
+    def test_multiline_findings(self):
+        content = CONTENT.replace('- 主要发现：中文测试内容', '- 主要发现：\n  1. 发现一。\n  2. 发现二。')
+        result = agent.normalize_llm_review(content)
+        self.assertIn('发现一', result)
+        self.assertIn('发现二', result)
+
+    def test_missing_or_english_field_cannot_borrow_next_section(self):
+        for replacement in ('', '- 主要发现：', '- 主要发现：English only'):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(agent.ReviewFormatError, '主要发现'):
+                agent.normalize_llm_review(CONTENT.replace('- 主要发现：中文测试内容', replacement))
+
+    def test_format_retry_recovers_and_is_bounded(self):
+        config = {'llm': {'enabled': True, 'required': True, 'max_reviews': 0}}
+        for responses, succeeds in (([agent.ReviewFormatError('主要发现'), CONTENT], True), ([agent.ReviewFormatError('主要发现')] * 3, False)):
+            papers = [{'title': 'example'}]
+            with patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'fake-test-key'}, clear=True), patch.object(agent, 'generate_llm_review', side_effect=responses) as generate, patch.object(agent.time, 'sleep'):
+                if succeeds:
+                    agent.add_llm_reviews(config, papers)
+                    self.assertEqual(papers[0]['llm_review'], CONTENT)
+                    self.assertEqual(generate.call_count, 2)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'will not be sent'):
+                        agent.add_llm_reviews(config, papers)
+                    self.assertEqual(generate.call_count, 3)
 
     def test_chinese_is_in_report_and_email_html(self):
         paper = {'title': 'example', 'llm_review': CONTENT, 'abstract': 'Original abstract'}
