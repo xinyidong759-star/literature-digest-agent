@@ -22,8 +22,8 @@ jobs:
       SMTP_USE_SSL: ${{ secrets.SMTP_USE_SSL }}
       DIGEST_EMAIL_TO: ${{ secrets.DIGEST_EMAIL_TO }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install dependencies
@@ -52,7 +52,7 @@ jobs:
         if: ${{ env.SMTP_HOST != '' && env.DIGEST_EMAIL_TO != '' && hashFiles('subscribers.json') == '' }}
         run: python literature_digest_agent.py --config config.labor_development_econ.json --email-report "outputs/digest_$(date +%F).md" --send-email
       - name: Upload digest artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: weekly-literature-digest
           path: outputs/
